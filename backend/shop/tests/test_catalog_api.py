@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 
 from django.test import TestCase
@@ -98,3 +99,87 @@ class PublicCatalogContractTests(TestCase):
         response = self.client.post("/api/products", data='{"price_amount":"1.00"}', content_type="application/json")
 
         self.assertEqual(response.status_code, 405)
+
+    def make_sellable_variant(self, *, stock=3):
+        from shop.models import Product, ProductVariant
+
+        product = Product.objects.create(
+            slug="quote-fixture",
+            name="Quote test product",
+            is_active=True,
+            is_approved=True,
+        )
+        return ProductVariant.objects.create(
+            product=product,
+            sku="QUOTE-001",
+            price_amount=Decimal("125.00"),
+            currency_code="TEST",
+            stock_on_hand=stock,
+            is_active=True,
+        )
+
+    def test_selection_quote_uses_catalog_price_and_does_not_reserve_stock(self):
+        from shop.models import StockAdjustment
+
+        variant = self.make_sellable_variant()
+
+        response = self.client.post(
+            "/api/selection/quote",
+            data=json.dumps({"items": [{"variant_id": variant.pk, "quantity": 2}]}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(
+            response.json(),
+            {
+                "items": [
+                    {
+                        "variant_id": variant.pk,
+                        "product_id": "quote-fixture",
+                        "product_name": "Quote test product",
+                        "sku": "QUOTE-001",
+                        "quantity": 2,
+                        "unit_price": "125.00",
+                        "line_total": "250.00",
+                        "currency_code": "TEST",
+                    }
+                ],
+                "total": "250.00",
+                "currency_code": "TEST",
+            },
+        )
+        variant.refresh_from_db()
+        self.assertEqual(variant.stock_on_hand, 3)
+        self.assertEqual(StockAdjustment.objects.count(), 0)
+
+    def test_selection_quote_rejects_client_supplied_prices(self):
+        variant = self.make_sellable_variant()
+
+        response = self.client.post(
+            "/api/selection/quote",
+            data=json.dumps(
+                {"items": [{"variant_id": variant.pk, "quantity": 1, "price_amount": "0.01"}]}
+            ),
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_selection_quote_rejects_unavailable_or_unknown_variants(self):
+        variant = self.make_sellable_variant(stock=2)
+
+        unavailable = self.client.post(
+            "/api/selection/quote",
+            data=json.dumps({"items": [{"variant_id": variant.pk, "quantity": 3}]}),
+            content_type="application/json",
+        )
+        unknown = self.client.post(
+            "/api/selection/quote",
+            data=json.dumps({"items": [{"variant_id": 999999, "quantity": 1}]}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(unavailable.status_code, 409)
+        self.assertEqual(unknown.status_code, 409)

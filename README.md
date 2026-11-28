@@ -10,6 +10,7 @@ Demo-product approval and provenance are documented in [`PRODUCT.md`](PRODUCT.md
 - Runtime: Python with Django 5.2.19; production database target: PostgreSQL 18.7.
 - Local development defaults to SQLite. No product, price, stock, or demo records are seeded.
 - `GET /api/products` returns only products explicitly marked both active and approved, with active variants. Prices are decimal strings or `null`; availability is a boolean, not an exposed stock count.
+- `POST /api/selection/quote` accepts variant IDs and quantities, then returns a no-store quote using catalog prices and current stock. It rejects client-supplied prices and unavailable quantities. It does not reserve stock, create carts/orders, or accept payment; checkout must revalidate later.
 - Catalog changes are available only through the authenticated Django admin (`/admin/`). Product and variant create/update events store before/after snapshots with the operator. Products and variants are deactivated rather than deleted.
 - Stock quantity is read-only in product/variant forms. Adjustments use a separate permission-gated admin form; each append-only record stores operator, delta, reason, and resulting quantity. PostgreSQL triggers prevent hard deletes and rewrites of catalog audit and stock-adjustment history.
 - Database constraints reject negative stock, non-positive prices, and a price/currency mismatch. The public API does not accept catalog writes.
