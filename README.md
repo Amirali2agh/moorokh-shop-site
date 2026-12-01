@@ -40,6 +40,36 @@ python manage.py runserver 127.0.0.1:8000
 
 Open `http://127.0.0.1:8000/`. `seed_demo_catalog` exists only to exercise the cart locally; it refuses to run when `DJANGO_DEBUG` is false, never runs from a migration, and does not make the demo listings an approved production catalog.
 
+## Orders
+
+Checkout turns the session cart into one durable order:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/orders/` | Place an order from the cart with customer details |
+| `GET` | `/api/orders/<code>/?phone=...` | Look up one order |
+
+`POST /api/orders/` takes `{"customer": {"name", "phone", "city", "address", "note"}, "idempotency_key": "..."}`. The customer block is the minimum needed to deliver an order; the field is validated for an Iranian mobile number, and nothing else about the buyer is stored. Repeating the same idempotency key returns the original order instead of creating a second one, and the order line data is a snapshot: a later price or name change in the catalog does not rewrite history.
+
+An order is created only from the server cart. It revalidates availability and stock under a row lock, so an empty cart, an unavailable product, or a quantity above the remaining stock is rejected and reserves nothing.
+
+### Stock reservation
+
+`ProductVariant.reserved_quantity` commits units to submitted orders. Availability everywhere — the public catalog and the cart — is `stock_on_hand - reserved_quantity`, so a reserved unit is never offered twice. An operator transition releases or consumes the reservation:
+
+| Status | Meaning | Transition |
+| --- | --- | --- |
+| `submitted` | Received, awaiting the seller | `mark_confirmed` |
+| `confirmed` | Accepted for fulfilment | `mark_fulfilled` (deducts stock through the audited stock service) |
+| `cancelled` | Released; availability returns | `mark_cancelled` from `submitted` or `confirmed` |
+| `fulfilled` | Shipped/completed | terminal |
+
+Orders are managed in the Django admin (`/admin/shop/order/`): read-only data, actions to confirm, cancel, and fulfil, and no add or delete. `payment_status` stays `unpaid` here; verified payments belong to the payment integration follow-up.
+
+### Unpriced demo lines
+
+The demo catalog has no prices, so an order containing unpriced variants is still accepted and carries `subtotal: null` with `has_unpriced_lines: true`. The operator quotes the price with the customer instead of the application inventing one. The storefront shows "پس از اعلام قیمت" wherever a total would go.
+
 ## Current storefront preview
 
 ```bash
