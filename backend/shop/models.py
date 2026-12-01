@@ -31,6 +31,7 @@ class ProductVariant(models.Model):
     price_amount = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     currency_code = models.CharField(max_length=12, blank=True)
     stock_on_hand = models.PositiveBigIntegerField(default=0)
+    reserved_quantity = models.PositiveBigIntegerField(default=0)
     is_active = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -51,7 +52,16 @@ class ProductVariant(models.Model):
                 condition=Q(stock_on_hand__gte=0),
                 name="shop_variant_stock_nonnegative",
             ),
+            models.CheckConstraint(
+                condition=Q(reserved_quantity__lte=models.F("stock_on_hand")),
+                name="shop_variant_reserved_within_stock",
+            ),
         ]
+
+    @property
+    def available_quantity(self):
+        """Units a new order may still take."""
+        return self.stock_on_hand - self.reserved_quantity
 
     def clean(self):
         errors = {}
@@ -98,6 +108,66 @@ class CartItem(models.Model):
 
     def __str__(self):
         return f"{self.variant.sku} × {self.quantity}"
+
+
+class Order(models.Model):
+    """One submitted order: a snapshot of the cart plus delivery contact data."""
+
+    class Status(models.TextChoices):
+        SUBMITTED = "submitted", "Submitted"
+        CONFIRMED = "confirmed", "Confirmed"
+        FULFILLED = "fulfilled", "Fulfilled"
+        CANCELLED = "cancelled", "Cancelled"
+
+    class PaymentStatus(models.TextChoices):
+        UNPAID = "unpaid", "Unpaid"
+        PAID = "paid", "Paid"
+        REFUNDED = "refunded", "Refunded"
+
+    code = models.CharField(max_length=16, unique=True)
+    idempotency_key = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.SUBMITTED)
+    payment_status = models.CharField(
+        max_length=16, choices=PaymentStatus.choices, default=PaymentStatus.UNPAID
+    )
+    customer_name = models.CharField(max_length=120)
+    customer_phone = models.CharField(max_length=20)
+    city = models.CharField(max_length=80)
+    address = models.TextField(max_length=400)
+    note = models.CharField(max_length=300, blank=True)
+    shipping_method = models.CharField(max_length=40, default="courier_cash")
+    subtotal = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    currency_code = models.CharField(max_length=12, blank=True)
+    has_unpriced_lines = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+
+    def __str__(self):
+        return f"{self.code} — {self.get_status_display()}"
+
+
+class OrderItem(models.Model):
+    """An immutable snapshot; catalog edits must never rewrite an order."""
+
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="items")
+    variant = models.ForeignKey(ProductVariant, on_delete=models.PROTECT, related_name="order_items")
+    product_name = models.CharField(max_length=200)
+    sku = models.CharField(max_length=80)
+    quantity = models.PositiveIntegerField()
+    unit_price = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    line_total = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+
+    class Meta:
+        ordering = ("sku",)
+        constraints = [
+            models.CheckConstraint(condition=Q(quantity__gte=1), name="shop_orderitem_quantity_positive"),
+        ]
+
+    def __str__(self):
+        return f"{self.sku} × {self.quantity}"
 
 
 class AppendOnlyModel(models.Model):

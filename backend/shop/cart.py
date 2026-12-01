@@ -155,8 +155,8 @@ def serialize_cart(cart):
                 "unit_price": format(unit_price, ".2f") if unit_price is not None else None,
                 "currency_code": currency,
                 "line_total": format(line_total, ".2f") if line_total is not None else None,
-                "is_available": sellable and variant.stock_on_hand > 0,
-                "has_enough_stock": sellable and variant.stock_on_hand >= item.quantity,
+                "is_available": sellable and variant.available_quantity > 0,
+                "has_enough_stock": sellable and variant.available_quantity >= item.quantity,
             }
         )
 
@@ -189,8 +189,8 @@ def _locked_variant(variant_id):
 
 
 def _require_stock(variant, quantity):
-    if variant.stock_on_hand < quantity:
-        if variant.stock_on_hand <= 0:
+    if variant.available_quantity < quantity:
+        if variant.available_quantity <= 0:
             raise ValidationError("Product is out of stock.")
         raise ValidationError("Requested quantity is not available.")
 
