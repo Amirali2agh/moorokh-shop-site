@@ -6,6 +6,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from . import cart as cart_service
+from . import orders as order_service
 from .catalog import list_public_products
 
 
@@ -43,12 +44,17 @@ def _reference(request, payload=None, path_slug=None):
 
 
 def _error(message, status=400):
-    return JsonResponse({"error": message}, status=status)
+    return JsonResponse(message if isinstance(message, dict) else {"error": message}, status=status)
 
 
 def _validation_error(exc):
+    """Report field errors separately so a form can point at the right input."""
+    fields = getattr(exc, "message_dict", None)
     message = exc.messages[0] if getattr(exc, "messages", None) else str(exc)
-    return _error(message)
+    payload = {"error": message}
+    if fields:
+        payload["fields"] = {name: list(messages) for name, messages in fields.items()}
+    return _error(payload)
 
 
 @require_http_methods(["GET", "DELETE"])
@@ -97,3 +103,27 @@ def cart_item(request, product_slug):
     except ValidationError as exc:
         return _validation_error(exc)
     return JsonResponse(cart_service.serialize_cart(cart))
+
+
+@require_POST
+def order_create(request):
+    """Place one order from the session cart, idempotently."""
+    try:
+        payload = _json_body(request)
+        order = order_service.place_order(
+            session_key=_session_key(request),
+            customer=payload.get("customer"),
+            idempotency_key=payload.get("idempotency_key"),
+        )
+    except ValidationError as exc:
+        return _validation_error(exc)
+    return JsonResponse(order_service.serialize_order(order), status=201)
+
+
+@require_GET
+def order_detail(request, code):
+    """Look an order up; a wrong code and a wrong phone look identical."""
+    order = order_service.lookup_order(code=code, phone=request.GET.get("phone", ""))
+    if order is None:
+        return _error("Order not found.", status=404)
+    return JsonResponse(order_service.serialize_order(order))

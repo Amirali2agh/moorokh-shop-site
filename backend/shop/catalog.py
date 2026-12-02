@@ -33,5 +33,5 @@ def _serialize_variant(variant):
         "attributes": variant.attributes,
         "price_amount": format(variant.price_amount, ".2f") if variant.price_amount is not None else None,
         "currency_code": variant.currency_code or None,
-        "is_available": variant.stock_on_hand > 0,
+        "is_available": variant.available_quantity > 0,
     }

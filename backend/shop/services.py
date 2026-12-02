@@ -22,6 +22,8 @@ def adjust_stock(*, variant_id, delta, reason, actor):
         resulting_quantity = variant.stock_on_hand + delta
         if resulting_quantity < 0:
             raise ValidationError("Stock cannot be reduced below zero.")
+        if resulting_quantity < variant.reserved_quantity:
+            raise ValidationError("Stock cannot be reduced below the quantity reserved by orders.")
         if resulting_quantity > MAX_STOCK:
             raise ValidationError("Stock exceeds the supported quantity range.")
 

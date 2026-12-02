@@ -7,7 +7,8 @@ from django.template.response import TemplateResponse
 from django.urls import reverse
 
 from .audit import catalog_state, record_catalog_change
-from .models import CatalogAudit, Product, ProductVariant, StockAdjustment
+from .models import CatalogAudit, Order, OrderItem, Product, ProductVariant, StockAdjustment
+from .orders import cancel_order, confirm_order, fulfil_order
 from .services import adjust_stock
 
 
@@ -36,10 +37,19 @@ class ProductAdmin(CatalogAuditAdminMixin, admin.ModelAdmin):
 
 @admin.register(ProductVariant)
 class ProductVariantAdmin(CatalogAuditAdminMixin, admin.ModelAdmin):
-    list_display = ("sku", "product", "label", "price_amount", "currency_code", "stock_on_hand", "is_active")
+    list_display = (
+        "sku",
+        "product",
+        "label",
+        "price_amount",
+        "currency_code",
+        "stock_on_hand",
+        "reserved_quantity",
+        "is_active",
+    )
     search_fields = ("sku", "product__name", "product__slug")
     list_filter = ("is_active", "currency_code")
-    readonly_fields = ("stock_on_hand", "created_at", "updated_at")
+    readonly_fields = ("stock_on_hand", "reserved_quantity", "created_at", "updated_at")
     autocomplete_fields = ("product",)
     list_select_related = ("product",)
 
@@ -146,3 +156,93 @@ class CatalogAuditAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+class OrderItemInline(admin.TabularInline):
+    model = OrderItem
+    extra = 0
+    can_delete = False
+    fields = ("sku", "product_name", "quantity", "unit_price", "line_total")
+    readonly_fields = fields
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(Order)
+class OrderAdmin(admin.ModelAdmin):
+    """Operators confirm, cancel, and fulfil orders; history stays read-only."""
+
+    list_display = (
+        "code",
+        "status",
+        "payment_status",
+        "customer_name",
+        "customer_phone",
+        "city",
+        "subtotal",
+        "has_unpriced_lines",
+        "created_at",
+    )
+    list_filter = ("status", "payment_status", "has_unpriced_lines", "created_at")
+    search_fields = ("code", "customer_name", "customer_phone", "city")
+    date_hierarchy = "created_at"
+    inlines = (OrderItemInline,)
+    actions = ("mark_confirmed", "mark_fulfilled", "mark_cancelled")
+    readonly_fields = (
+        "code",
+        "idempotency_key",
+        "status",
+        "payment_status",
+        "customer_name",
+        "customer_phone",
+        "city",
+        "address",
+        "note",
+        "shipping_method",
+        "subtotal",
+        "currency_code",
+        "has_unpriced_lines",
+        "created_at",
+        "updated_at",
+    )
+    fieldsets = (
+        ("Order", {"fields": ("code", "status", "payment_status", "created_at", "updated_at")}),
+        ("Customer", {"fields": ("customer_name", "customer_phone", "city", "address", "note")}),
+        ("Totals", {"fields": ("shipping_method", "subtotal", "currency_code", "has_unpriced_lines")}),
+        ("Audit", {"fields": ("idempotency_key",)}),
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def _apply(self, request, queryset, transition, label):
+        """Run one transition per order; a rejected order must not hide the rest."""
+        succeeded = 0
+        for order in queryset:
+            try:
+                transition(order)
+            except ValidationError as exc:
+                self.message_user(request, f"{order.code}: {exc.messages[0]}", messages.ERROR)
+            else:
+                succeeded += 1
+        if succeeded:
+            self.message_user(request, f"{succeeded} order(s) {label}.", messages.SUCCESS)
+
+    @admin.action(description="Confirm selected orders")
+    def mark_confirmed(self, request, queryset):
+        self._apply(request, queryset, confirm_order, "confirmed")
+
+    @admin.action(description="Fulfil selected confirmed orders")
+    def mark_fulfilled(self, request, queryset):
+        self._apply(request, queryset, lambda order: fulfil_order(order, actor=request.user), "fulfilled")
+
+    @admin.action(description="Cancel selected orders and release stock")
+    def mark_cancelled(self, request, queryset):
+        self._apply(request, queryset, cancel_order, "cancelled")
